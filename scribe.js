@@ -253,6 +253,20 @@ function build(j) {
   return out;
 }
 
+// Parse model output; if it was cut off, close open strings/brackets and keep what's complete.
+function parseLoose(raw) {
+  try { return JSON.parse(raw); } catch (_) {}
+  let s = raw, stack = [], inStr = false, esc = false;
+  for (const ch of s) {
+    if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true; else if (ch === '{' || ch === '[') stack.push(ch); else if (ch === '}' || ch === ']') stack.pop();
+  }
+  if (inStr) s += '"';
+  s = s.replace(/,\s*$/, '').replace(/,\s*"[^"]*"\s*:?\s*$/, '');
+  while (stack.length) s += stack.pop() === '{' ? '}' : ']';
+  try { return JSON.parse(s); } catch (e) { throw new Error('the model\'s answer was incomplete'); }
+}
+
 function renderSugs() {
   $('#scrSugs').innerHTML = sugs.length ? sugs.map((s, i) => `<li><span><b>${esc(s.label)}</b><br>${esc(s.show)}</span><button type="button" class="now" data-acc="${i}">Add</button><button type="button" class="x" data-skip="${i}" aria-label="Skip">×</button></li>`).join('') : '';
   $('#scrAll').hidden = sugs.length < 2;
@@ -267,10 +281,12 @@ async function suggest() {
   try {
     const r = await llm.chat.completions.create({
       messages: [{ role: 'system', content: SYS }, { role: 'user', content: 'Transcript:\n' + t.slice(-9000) }],
-      temperature: 0, max_tokens: 1500,
+      temperature: 0, max_tokens: 2500, frequency_penalty: 0.3,
       response_format: { type: 'json_object', schema: JSON.stringify(SCHEMA) },
     });
-    const j = JSON.parse(r.choices[0].message.content);
+    const raw = r.choices[0].message.content;
+    window.__scribeLast = { raw, usage: r.usage, finish: r.choices[0].finish_reason };
+    const j = parseLoose(raw);
     sugs = build(j); renderSugs();
     status(sugs.length ? `${sugs.length} suggestions in ${Math.round((Date.now() - started) / 1000)} s. Check each one before you add it. Observations go into the entry boxes; tap "Save this set" to record them.` : 'No form details found in the transcript.');
   } catch (e) { console.error(e); status('Couldn\'t read the transcript: ' + (e.message || e)); }
